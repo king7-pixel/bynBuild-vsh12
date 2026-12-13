@@ -1,0 +1,82 @@
+name: Build BASHAR APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate Android project
+        run: |
+          flutter create --platforms=android --org com.bashar --project-name bashar_social_downloader .
+          rm -rf test
+
+      - name: Ensure Android internet permission
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          tree = ET.parse(manifest)
+          root = tree.getroot()
+
+          android_ns = "http://schemas.android.com/apk/res/android"
+          ET.register_namespace("android", android_ns)
+
+          permission_name = "android.permission.INTERNET"
+          permission_tag = "uses-permission"
+          already_present = any(
+              child.tag == permission_tag
+              and child.attrib.get(f"{{{android_ns}}}name") == permission_name
+              for child in list(root)
+          )
+
+          if not already_present:
+              permission = ET.Element(permission_tag)
+              permission.set(f"{{{android_ns}}}name", permission_name)
+              root.insert(0, permission)
+
+          tree.write(manifest, encoding="utf-8", xml_declaration=True)
+
+          # Parse the written file again so malformed XML fails here, not during Gradle.
+          ET.parse(manifest)
+          print("AndroidManifest.xml validated; INTERNET permission is present.")
+          PY
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze Dart source
+        run: flutter analyze --no-fatal-infos
+
+      - name: Build release APK
+        run: flutter build apk --release
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: BASHAR-Downloader-APK
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
